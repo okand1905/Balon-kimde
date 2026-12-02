@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#14142B">
+<title>Balon Kimde?</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;overscroll-behavior:none;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+  body{display:flex;flex-direction:column;height:100vh;height:100dvh}
+  #wrap{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
+  canvas{display:block;background:#14142B}
+  #pad{flex:none;background:#0d0d20;padding:8px 8px calc(8px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:8px}
+  #pad.hidden{display:none}
+  .row{display:flex;gap:8px}
+  button{flex:1;border:0;border-radius:14px;background:#262650;color:#fff;font:700 12px system-ui,Arial,sans-serif;padding:9px 2px;display:flex;flex-direction:column;align-items:center;gap:2px;touch-action:manipulation}
+  button b{font-size:26px;line-height:1}
+  button.on{background:#E63946;transform:scale(.96)}
+  .sm button{flex-direction:row;justify-content:center;font-size:13px;padding:11px 4px}
+  #eye{position:fixed;top:calc(8px + env(safe-area-inset-top));right:8px;width:42px;height:42px;flex:none;border-radius:50%;padding:0;font-size:20px;opacity:.4;justify-content:center;background:#000}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="1080" height="1920"></canvas></div>
+<div id="pad">
+  <div class="row">
+    <button id="bJoin"><b>🙋</b>Katıl</button>
+    <button id="bPass"><b>➡️</b>Pas</button>
+    <button id="bLike"><b>❤️</b>Beğeni (bas-tut)</button>
+    <button id="bGift"><b>🎁</b>Fırlat</button>
+    <button id="bShield"><b>🛡️</b>Kalkan</button>
+  </div>
+  <div class="row sm">
+    <button id="bSkip">⏭ Başlat / Yeni tur</button>
+    <button id="bDemo">🤖 Demo: Açık</button>
+    <button id="bSnd">🔊 Ses</button>
+  </div>
+</div>
+<button id="eye" title="Paneli gizle / göster">👁</button>
+
+<script>
+/* =========================================================
+   BALON KİMDE? - Mobil sürüm (tek dosya, bağımlılık yok)
+
+   MOBİL KULLANIM
+   - Alttaki panel testi içindir. Yayında 👁 ile gizle (?pad=0 ile de kapanır).
+   - 🤖 Demo: Sahte izleyiciler katılır, beğenir, pas atar. Telefonda tek başına çalışır.
+     Gerçek TikTok verisi bağlayınca demoyu kapat (?demo=0).
+   - Klavye de çalışır: K katıl, P pas, L beğeni, H fırlat, G kalkan, R başlat/yeni tur
+
+   TIKTOK BAĞLANTISI (TikTok-Live-Connector olaylarında çağır):
+     window.onTikTokComment(kullaniciAdi, metin)
+     window.onTikTokLike(kullaniciAdi, adet)
+     window.onTikTokGift(kullaniciAdi, hediyeAdi, elmasDegeri)
+   ========================================================= */
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const wrap = document.getElementById('wrap'), pad = document.getElementById('pad');
+const W = 1080, H = 1920, CX = 540, CY = 1000, RAD = 300;
+const MAX_PLAYERS = 8, LOBBY_TIME = 15, END_TIME = 6;
+const OUT = '#0a0a1c';
+const params = new URLSearchParams(location.search);
+let demo = params.get('demo') !== '0', muted = false;
+if(params.get('pad') === '0') pad.classList.add('hidden');
+
+const TYPES = [
+  {id:0, name:'Simitçi Memo',  skin:'#F0C28F', shirt:'#FFD23F', cry:'Simitler!'},
+  {id:1, name:'Gelin Ayşe',    skin:'#F7D6BC', shirt:'#FFFFFF', cry:'Iiiyyy!'},
+  {id:2, name:'Dayı',          skin:'#E3B185', shirt:'#6D6D8A', cry:'Hay aksi!'},
+  {id:3, name:'Çaycı Hasan',   skin:'#D6A06E', shirt:'#2EC4B6', cry:'Çaylar!'},
+  {id:4, name:'Kral Mehmet',   skin:'#F0C28F', shirt:'#E63946', cry:'Tacım!'},
+  {id:5, name:'Minik Zeynep',  skin:'#F7D6BC', shirt:'#FF8FB1', cry:'Annee!'},
+];
+const BOT_NAMES = ['bot_ali','bot_ayse','bot_can','bot_deniz','bot_ece','bot_fatih','bot_gul','bot_hakan'];
+const FAKE_USERS = ['furkan','sahin_k','karadeniz_cemo','zeynep34','mehmet_t','elif.b','burak_ist','selin','kaan_07','deniz_x'];
+
+let state = 'lobby', stateTimer = LOBBY_TIME;
+let players = [], holderIdx = -1, holderTime = 0;
+let pressure = 0, limit = 0.85, shake = 0;
+let winner = null, nextShieldFor = null;
+let particles = [], floats = [], flash = 0, bx = CX, by = CY - 300;
+let wins = {}, demoT = 1, demoGiftT = 10;
+const stars = Array.from({length:70}, () => ({x:Math.random()*W, y:Math.random()*900, r:1+Math.random()*2.5, t:Math.random()*6}));
+
+/* ---------- SES ---------- */
+let ac = null;
+function audio(){ if(!ac){ try{ ac = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} } if(ac && ac.state === 'suspended') ac.resume(); return ac; }
+function tone(freq, dur, type='sine', vol=0.15, slideTo=null, delay=0){
+  if(muted) return; const a = audio(); if(!a) return;
+  const t = a.currentTime + delay, o = a.createOscillator(), g = a.createGain();
+  o.type = type; o.frequency.setValueAtTime(freq, t);
+  if(slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(a.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+function noise(dur, vol=0.4){
+  if(muted) return; const a = audio(); if(!a) return;
+  const buf = a.createBuffer(1, a.sampleRate*dur, a.sampleRate), d = buf.getChannelData(0);
+  for(let i=0;i<d.length;i++) d[i] = (Math.random()*2-1) * (1 - i/d.length);
+  const s = a.createBufferSource(), g = a.createGain(); s.buffer = buf; g.gain.value = vol;
+  s.connect(g); g.connect(a.destination); s.start();
+}
+const sfx = {
+  inflate(){ tone(300 + pressure*500, 0.12, 'sawtooth', 0.05, 380 + pressure*600); },
+  pass(){ tone(500, 0.15, 'sine', 0.08, 900); },
+  join(){ tone(700, 0.08, 'square', 0.06, 1100); },
+  pop(){ noise(0.25, 0.6); tone(120, 0.2, 'square', 0.25, 40); },
+  shield(){ tone(880, 0.15, 'triangle', 0.12); tone(1320, 0.25, 'triangle', 0.12, null, 0.12); },
+  bonk(){ tone(220, 0.12, 'square', 0.15, 110); },
+  win(){ [523,659,784,1047].forEach((f,i)=>tone(f, 0.25, 'triangle', 0.13, null, i*0.14)); },
+  warn(){ tone(1800 + Math.random()*300, 0.06, 'sine', 0.04); },
+  heart(){ tone(70, 0.1, 'sine', 0.2); tone(60, 0.1, 'sine', 0.15, null, 0.14); },
+};
+
+/* ---------- OYUN MANTIĞI ---------- */
+const alive = () => players.filter(p => p.alive);
+const find = n => players.find(p => p.name === n);
+function fakeName(){ let n; do{ n = FAKE_USERS[Math.floor(Math.random()*FAKE_USERS.length)] + Math.floor(Math.random()*90); } while(find(n)); return n; }
+
+function mk(name, bot){
+  const type = TYPES[Math.floor(Math.random()*TYPES.length)];
+  return {name, type, bot, alive:true, shield:false, x:CX, y:CY, tx:CX, ty:CY, wob:Math.random()*6, botTimer:0};
+}
+function addPlayer(name, bot=false){
+  if(state !== 'lobby' || players.length >= MAX_PLAYERS || find(name)) return;
+  players.push(mk(name, bot)); layout(); sfx.join();
+  say(name + ' katıldı!', CX, 330, '#FFD23F');
+}
+function layout(){
+  const n = players.length;
+  players.forEach((p,i) => { const a = -Math.PI/2 + (i/n)*Math.PI*2; p.tx = CX + Math.cos(a)*RAD; p.ty = CY + Math.sin(a)*RAD*0.95; });
+}
+function say(text, x, y, color='#fff', size=44){ floats.push({text, x, y, life:1.6, max:1.6, color, size}); }
+function burst(x, y, n=60, colors=['#FFD23F','#E63946','#2EC4B6','#fff','#FF8FB1']){
+  for(let i=0;i<n;i++){ const a = Math.random()*Math.PI*2, s = 200 + Math.random()*700;
+    particles.push({x, y, vx:Math.cos(a)*s, vy:Math.sin(a)*s - 200, life:1.2+Math.random()*0.8, c:colors[i%colors.length], r:6+Math.random()*10}); }
+}
+function startLobby(){
+  state = 'lobby'; stateTimer = LOBBY_TIME; players = []; holderIdx = -1;
+  if(nextShieldFor){
+    addPlayer(nextShieldFor, false);
+    const p = find(nextShieldFor); if(p){ p.shield = true; say('Başlangıç kalkanı!', CX, 390, '#2EC4B6'); }
+    nextShieldFor = null;
+  }
+}
+function startPlay(){
+  let b = 0;
+  while(players.length < 5){ players.push(mk(BOT_NAMES[b++ % BOT_NAMES.length] + players.length, true)); }
+  layout(); state = 'play'; stateTimer = 0;
+  holderIdx = Math.floor(Math.random()*players.length);
+  newBalloon();
+}
+function newBalloon(p0=0){
+  pressure = p0; limit = 0.72 + Math.random()*0.28; holderTime = 0;
+  const h = players[holderIdx]; if(h) h.botTimer = 1 + Math.random()*2;
+}
+function nextAlive(from){
+  const n = players.length;
+  for(let i=1;i<=n;i++){ const j = (from+i)%n; if(players[j].alive) return j; }
+  return from;
+}
+function passBalloon(toIdx){
+  if(toIdx === holderIdx || !players[toIdx] || !players[toIdx].alive) return;
+  holderIdx = toIdx; holderTime = 0; players[toIdx].botTimer = 0.8 + Math.random()*2; sfx.pass();
+}
+function pop(){
+  const h = players[holderIdx], px = h.x, py = h.y - 200;
+  if(navigator.vibrate) navigator.vibrate(h.shield ? 60 : [120,40,200]);
+  if(h.shield){
+    h.shield = false; flash = 0.5; burst(px, py, 30, ['#2EC4B6','#fff']); sfx.pop();
+    say('Kalkan kırıldı! ' + h.name, CX, 450, '#2EC4B6', 50); newBalloon(0.15); return;
+  }
+  h.alive = false; flash = 1; burst(px, py, 90); sfx.pop();
+  say(h.type.cry, h.x, h.y - 150, '#FFD23F', 56);
+  say(h.name + ' elendi!', CX, 450, '#E63946', 54);
+  const left = alive();
+  if(left.length <= 1){
+    winner = left[0] || h; state = 'end'; stateTimer = END_TIME;
+    if(!winner.bot){ nextShieldFor = winner.name; wins[winner.name] = (wins[winner.name]||0) + 1; }
+    setTimeout(()=>{ sfx.win(); burst(CX, 800, 140); }, 400);
+    return;
+  }
+  holderIdx = nextAlive(holderIdx); newBalloon();
+}
+
+/* ---------- OLAYLAR ---------- */
+function doJoin(u){ if(state==='lobby') addPlayer(u); }
+function doPass(u){ const h = players[holderIdx]; if(state==='play' && h && h.name === u && holderTime > 0.6) passBalloon(nextAlive(holderIdx)); }
+function doLike(u, n=1){ if(state!=='play') return; pressure = Math.min(1, pressure + 0.025*n); sfx.inflate(); }
+function doGift(u, kind='small'){
+  if(state!=='play') return; const h = players[holderIdx]; if(!h) return;
+  if(kind === 'big'){
+    const t = (find(u) && find(u).alive) ? find(u) : h;
+    t.shield = true; sfx.shield(); say(t.name + ' kalkan aldı!', CX, 510, '#2EC4B6', 46); burst(t.x, t.y, 25, ['#2EC4B6','#fff']);
+  } else {
+    const others = alive().filter(p => p !== h);
+    if(others.length){ passBalloon(players.indexOf(others[Math.floor(Math.random()*others.length)])); sfx.bonk(); say('FIRLATILDI!', CX, 510, '#FFD23F', 52); }
+  }
+}
+function skip(){ if(state==='lobby') startPlay(); else if(state==='end') startLobby(); }
+window.onTikTokComment = (u, text) => { const t = (text||'').toLowerCase().trim(); if(t.startsWith('katıl')||t.startsWith('katil')) doJoin(u); else if(t.startsWith('pas')) doPass(u); };
+window.onTikTokLike = (u, n) => doLike(u, n||1);
+window.onTikTokGift = (u, name, diamonds) => doGift(u, (diamonds||0) >= 5 ? 'big' : 'small');
+
+/* ---------- KONTROLLER (dokunmatik + klavye) ---------- */
+function bind(id, fn, hold=false){
+  const b = document.getElementById(id); let iv = null;
+  const down = e => { e.preventDefault(); audio(); fn(); b.classList.add('on'); if(hold) iv = setInterval(fn, 130); };
+  const up = () => { b.classList.remove('on'); if(iv){ clearInterval(iv); iv = null; } };
+  b.addEventListener('pointerdown', down);
+  ['pointerup','pointercancel','pointerleave'].forEach(ev => b.addEventListener(ev, up));
+}
+bind('bJoin',  () => doJoin(fakeName()));
+bind('bPass',  () => { if(state==='play') passBalloon(nextAlive(holderIdx)); });
+bind('bLike',  () => doLike('x', 1), true);
+bind('bGift',  () => doGift('x','small'));
+bind('bShield',() => doGift(players[holderIdx] ? players[holderIdx].name : 'x', 'big'));
+bind('bSkip',  skip);
+const bDemo = document.getElementById('bDemo'), bSnd = document.getElementById('bSnd');
+const refreshBtns = () => { bDemo.textContent = '🤖 Demo: ' + (demo?'Açık':'Kapalı'); bSnd.textContent = muted ? '🔇 Sessiz' : '🔊 Ses'; };
+bDemo.addEventListener('pointerdown', e => { e.preventDefault(); demo = !demo; refreshBtns(); });
+bSnd.addEventListener('pointerdown', e => { e.preventDefault(); muted = !muted; refreshBtns(); audio(); });
+document.getElementById('eye').addEventListener('pointerdown', e => { e.preventDefault(); pad.classList.toggle('hidden'); resize(); });
+refreshBtns();
+addEventListener('keydown', e => {
+  audio(); const k = e.key.toLowerCase();
+  if(k==='k') doJoin(fakeName());
+  if(k==='p' && state==='play') passBalloon(nextAlive(holderIdx));
+  if(k==='l') doLike('x',1);
+  if(k==='h') doGift('x','small');
+  if(k==='g') doGift(players[holderIdx] ? players[holderIdx].name : 'x', 'big');
+  if(k==='r') skip();
+});
+addEventListener('pointerdown', () => { audio(); if(navigator.wakeLock) navigator.wakeLock.request('screen').catch(()=>{}); }, {once:true});
+
+function resize(){
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  let cw = w, ch = w*16/9; if(ch > h){ ch = h; cw = h*9/16; }
+  cv.style.width = cw + 'px'; cv.style.height = ch + 'px';
+}
+addEventListener('resize', resize);
+if(window.ResizeObserver) new ResizeObserver(resize).observe(wrap);
+
+/* ---------- GÜNCELLEME ---------- */
+let last = performance.now(), warnT = 0, heartT = 0;
+function update(dt){
+  players.forEach(p => { p.x += (p.tx-p.x)*Math.min(1, dt*6); p.y += (p.ty-p.y)*Math.min(1, dt*6); p.wob += dt*4; });
+  particles.forEach(p => { p.x += p.vx*dt; p.y += p.vy*dt; p.vy += 900*dt; p.life -= dt; });
+  particles = particles.filter(p => p.life > 0);
+  floats.forEach(f => { f.life -= dt; f.y -= 30*dt; }); floats = floats.filter(f => f.life > 0);
+  flash = Math.max(0, flash - dt*2);
+
+  // demo izleyiciler
+  if(demo){
+    demoT -= dt;
+    if(demoT <= 0){
+      demoT = 0.5 + Math.random();
+      if(state==='lobby' && Math.random() < 0.7) addPlayer(fakeName());
+      if(state==='play' && Math.random() < 0.5) doLike('demo', 1);
+    }
+    demoGiftT -= dt;
+    if(demoGiftT <= 0){ demoGiftT = 9 + Math.random()*10; if(state==='play') doGift(players[holderIdx] ? players[holderIdx].name : 'x', Math.random()<0.5 ? 'big' : 'small'); }
+  }
+
+  if(state === 'lobby'){
+    stateTimer -= dt; if(stateTimer <= 0) startPlay();
+  } else if(state === 'play'){
+    holderTime += dt;
+    pressure = Math.min(1, pressure + dt*0.085);
+    const h = players[holderIdx];
+    if(h && (h.bot || demo)){ h.botTimer -= dt; if(h.botTimer <= 0) passBalloon(nextAlive(holderIdx)); }
+    shake = pressure > 0.7 ? (pressure-0.6)*14 : 0;
+    if(pressure > 0.7){ heartT -= dt; if(heartT <= 0){ sfx.heart(); heartT = 0.7 - pressure*0.4; } }
+    if(pressure >= limit - 0.1){ warnT -= dt; if(warnT <= 0){ sfx.warn(); warnT = 0.08; } shake += 6; }
+    if(pressure >= limit) pop();
+  } else if(state === 'end'){
+    stateTimer -= dt; if(stateTimer <= 0) startLobby();
+  }
+}
+
+/* ---------- ÇİZİM YARDIMCILARI ---------- */
+function shade(hex, a){
+  const n = parseInt(hex.slice(1), 16); const r = (n>>16)&255, g = (n>>8)&255, b = n&255;
+  const f = v => Math.max(0, Math.min(255, Math.round(a >= 0 ? v + (255-v)*a : v*(1+a))));
+  return `rgb(${f(r)},${f(g)},${f(b)})`;
+}
+function E(x, y, rx, ry, fill, lw=6, rot=0){
+  ctx.beginPath(); ctx.ellipse(x, y, rx, ry, rot, 0, 7);
+  if(fill){ ctx.fillStyle = fill; ctx.fill(); }
+  if(lw){ ctx.lineWidth = lw; ctx.strokeStyle = OUT; ctx.lineJoin = 'round'; ctx.stroke(); }
+}
+function poly(pts, fill, lw=6){
+  ctx.beginPath(); pts.forEach((p,i) => i ? ctx.lineTo(p[0],p[1]) : ctx.moveTo(p[0],p[1])); ctx.closePath();
+  if(fill){ ctx.fillStyle = fill; ctx.fill(); }
+  if(lw){ ctx.lineWidth = lw; ctx.strokeStyle = OUT; ctx.lineJoin = 'round'; ctx.stroke(); }
+}
+function rrect(x, y, w, h, r, fill, lw=0){
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r);
+  if(fill){ ctx.fillStyle = fill; ctx.fill(); }
+  if(lw){ ctx.lineWidth = lw; ctx.strokeStyle = OUT; ctx.stroke(); }
+}
+function line(x1, y1, x2, y2, col, lw){ ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke(); }
+function arm(sx, sy, h, col, skin){
+  ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(h.x, h.y);
+  ctx.strokeStyle = OUT; ctx.lineWidth = 24; ctx.stroke();
+  ctx.strokeStyle = col; ctx.lineWidth = 12; ctx.stroke();
+  E(h.x, h.y, 13, 13, skin, 5);
+}
+function hair(col){
+  const a0 = Math.PI*1.04, a1 = Math.PI*1.96;
+  ctx.beginPath(); ctx.arc(0, -10, 73, a0, a1);
+  ctx.quadraticCurveTo(0, -62, Math.cos(a0)*73, -10 + Math.sin(a0)*73); ctx.closePath();
+  const g = ctx.createLinearGradient(0, -85, 0, -30); g.addColorStop(0, shade(col, .25)); g.addColorStop(1, col);
+  ctx.fillStyle = g; ctx.fill(); ctx.lineWidth = 6; ctx.strokeStyle = OUT; ctx.lineJoin = 'round'; ctx.stroke();
+}
+
+/* ---------- KARAKTER ÇİZİMİ ---------- */
+function drawChar(p, isHolder, X, Y, S=1, tag=true, cheer=false){
+  const T = p.type, id = T.id, skin = T.skin, t = performance.now()/1000;
+  const bob = Math.sin(p.wob) * (isHolder ? 8 : 3) * S;
+  const scared = isHolder && state === 'play' && pressure > 0.55;
+
+  ctx.fillStyle = 'rgba(0,0,0,.28)'; ctx.beginPath(); ctx.ellipse(X, Y + 152*S, 62*S, 14*S, 0, 0, 7); ctx.fill();
+  ctx.save(); ctx.translate(X, Y + bob); ctx.scale(S, S);
+
+  // eller
+  let L, R;
+  if(cheer){ const w = Math.sin(t*8)*10; L = {x:-82, y:-30+w}; R = {x:82, y:-30-w}; }
+  else if(isHolder){ const w = Math.sin(t*(scared?22:6))*(scared?6:4); L = {x:-76, y:14+w}; R = {x:76, y:14-w}; }
+  else { L = {x:-64, y:110}; R = {x:64, y:110}; }
+
+  // arka katmanlar
+  if(id === 4) poly([[-50,40],[50,40],[88,152],[-88,152]], '#B71C2B', 6);
+  if(id === 1){
+    ctx.beginPath(); ctx.moveTo(-70,-40); ctx.bezierCurveTo(-120,-140,120,-140,70,-40); ctx.lineTo(102,150); ctx.quadraticCurveTo(0,178,-102,150); ctx.closePath();
+    ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.fill(); ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(10,10,28,.55)'; ctx.stroke();
+    E(0,-92,22,20,'#5a3418',6); // topuz
+  }
+  if(id === 5){ E(-80,-4,22,28,'#14142B',6); E(80,-4,22,28,'#14142B',6); E(-72,-30,11,8,'#FF4F8B',4,-0.4); E(72,-30,11,8,'#FF4F8B',4,0.4); }
+  if(id === 2){ E(-68,-18,11,19,'#eee',5); E(68,-18,11,19,'#eee',5); }
+
+  // ayaklar
+  E(-24,140,24,13,'#2b2b44',6); E(24,140,24,13,'#2b2b44',6);
+  if(id === 1) poly([[-38,100],[38,100],[72,142],[-72,142]], '#fff', 6);
+
+  // gövde
+  const bg = ctx.createLinearGradient(-54, 20, 54, 140);
+  const base = id === 2 ? '#4a4a66' : T.shirt; bg.addColorStop(0, shade(base,.28)); bg.addColorStop(1, shade(base,-.18));
+  E(0,80,54,60,bg,6);
+  if(id === 0){ rrect(-30,72,60,60,14,'#fff',4); line(-30,92,30,92,'#e0e0e0',3); }
+  if(id === 1){ line(-46,92,46,92,'#FF8FB1',8); E(-20,70,4,4,'#FFD23F',0); E(24,60,3,3,'#FFD23F',0); E(0,118,4,4,'#FFD23F',0); }
+  if(id === 2){ poly([[-18,34],[18,34],[0,92]], '#fff', 4); E(0,100,4,4,'#FFD23F',0); E(0,116,4,4,'#FFD23F',0); }
+  if(id === 3){ rrect(-34,84,68,50,10,'#fff',4); }
+  if(id === 4){ rrect(-54,98,108,12,4,'#FFD23F',4); E(0,104,9,7,'#2EC4B6',3); }
+  if(id === 5){ [[-26,70],[22,62],[-10,104],[30,98],[0,128]].forEach(d => E(d[0],d[1],6,6,'#fff',0)); }
+
+  // kollar
+  arm(-44,62,L,T.shirt === '#FFFFFF' ? '#f2f2f2' : (id===2?'#4a4a66':T.shirt),skin);
+  arm(44,62,R,T.shirt === '#FFFFFF' ? '#f2f2f2' : (id===2?'#4a4a66':T.shirt),skin);
+  if(id === 4){ E(0,50,50,14,'#fff',5); [-28,-10,10,28].forEach(x => E(x,52,3,5,'#14142B',0)); }
+
+  // el aksesuarları
+  if(id === 1){ // buket
+    line(R.x, R.y, R.x, R.y-18, '#2E8B3A', 6);
+    E(R.x-12,R.y-30,11,11,'#FF8FB1',4); E(R.x+12,R.y-30,11,11,'#E63946',4); E(R.x,R.y-42,11,11,'#FFD23F',4); E(R.x,R.y-30,6,6,'#fff',0);
+  }
+  if(id === 2){ // tespih
+    for(let i=0;i<9;i++){ const q = i/8; E(L.x - Math.sin(q*Math.PI)*16, L.y + 10 + q*46, 6, 6, '#C97B2A', 3); }
+    E(L.x, L.y + 62, 5, 9, '#E63946', 3);
+  }
+  if(id === 3){ // çay tepsisi
+    E(R.x, R.y-12, 46, 9, '#d0d7dd', 5);
+    [-22,0,22].forEach(dx => {
+      poly([[R.x+dx-9,R.y-48],[R.x+dx+9,R.y-48],[R.x+dx+6,R.y-14],[R.x+dx-6,R.y-14]], '#B3261E', 3.5);
+      rrect(R.x+dx-9, R.y-52, 18, 8, 3, 'r
